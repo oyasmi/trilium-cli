@@ -123,7 +123,7 @@ func TestGetPreValidationAndErrorOrder(t *testing.T) {
 		t.Fatalf("exit=%d errs=%q", code, errs)
 	}
 	iA, iB, iC := strings.Index(errs, "missingA"), strings.Index(errs, "missingB"), strings.Index(errs, "missingC")
-	if !(iA >= 0 && iA < iB && iB < iC) {
+	if iA < 0 || iA >= iB || iB >= iC {
 		t.Errorf("errors out of order (%d, %d, %d):\n%s", iA, iB, iC, errs)
 	}
 }

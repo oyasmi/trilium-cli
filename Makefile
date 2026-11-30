@@ -1,11 +1,14 @@
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null)
+VERSION ?= $(shell tr -d '[:space:]' < VERSION 2>/dev/null || git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT  ?= $(shell git rev-parse --short=7 HEAD 2>/dev/null)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 
-.PHONY: build test lint e2e tokens cover clean
+.PHONY: build package test lint e2e tokens cover clean
 
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o trilium ./cmd/trilium
+
+package:
+	VERSION="$(VERSION)" COMMIT="$(COMMIT)" ./scripts/package-release.sh
 
 test:
 	go vet ./...

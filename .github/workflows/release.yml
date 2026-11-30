@@ -1,25 +1,319 @@
 name: Release
 
+# Triggered when pushing a v* tag (or via manual workflow_dispatch).
+# Verifies version consistency against VERSION, runs go vet / race tests / golangci-lint,
+# cross-compiles and verifies archives for darwin/linux/windows (amd64 & arm64),
+# generates checksums.txt and release notes, and creates or updates the GitHub Release.
+
 on:
   push:
-    tags: ["v*"]
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.2). Leave blank to default to v<VERSION>."
+        required: false
+        type: string
+      prerelease:
+        description: "Mark as pre-release"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  goreleaser:
+  prepare:
+    name: Verify version & tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      commit: ${{ steps.meta.outputs.commit }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Check version consistency between VERSION and tag
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          import sys
+
+          version_path = "VERSION"
+          if not os.path.exists(version_path):
+              sys.exit(f"{version_path} file not found")
+
+          with open(version_path, "r", encoding="utf-8") as f:
+              code_version = f.read().strip()
+
+          if not re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?", code_version):
+              sys.exit(
+                  f"Invalid semver in {version_path}: {code_version!r} "
+                  "(expected X.Y.Z or X.Y.Z-prerelease)"
+              )
+
+          event_name = os.environ["EVENT_NAME"]
+          if event_name == "push":
+              tag = os.environ["REF_NAME"]
+          elif os.environ.get("INPUT_TAG", "").strip():
+              tag = os.environ["INPUT_TAG"].strip()
+          else:
+              tag = f"v{code_version}"
+
+          if "-" in code_version:
+              expected_pattern = rf"v{re.escape(code_version)}"
+              expected_hint = f"v{code_version}"
+          else:
+              expected_pattern = rf"v{re.escape(code_version)}(-[0-9A-Za-z.-]+)?"
+              expected_hint = f"v{code_version} or v{code_version}-<prerelease>"
+
+          if not re.fullmatch(expected_pattern, tag):
+              sys.exit(
+                  f"Tag ({tag}) does not match VERSION ({code_version}); "
+                  f"expected {expected_hint}"
+              )
+
+          release_version = tag.removeprefix("v")
+          is_prerelease = (
+              "-" in tag
+              or os.environ.get("INPUT_PRERELEASE", "").lower() == "true"
+          )
+          short_commit = subprocess.check_output(
+              ["git", "rev-parse", "--short=7", "HEAD"], text=True
+          ).strip()
+
+          print(
+              f"Verified code_version={code_version}, version={release_version}, "
+              f"tag={tag}, commit={short_commit}, is_prerelease={is_prerelease}"
+          )
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={release_version}\n")
+              out.write(f"tag={tag}\n")
+              out.write(f"commit={short_commit}\n")
+              out.write(f"is_prerelease={'true' if is_prerelease else 'false'}\n")
+          PY
+
+  verify:
+    name: Vet, test & lint
+    needs: prepare
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - uses: goreleaser/goreleaser-action@v6
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run test suite
+        run: go test -race ./...
+
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v9
         with:
-          version: "~> v2"
-          args: release --clean
+          version: latest
+
+  build:
+    name: Build, package & verify archives
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build, package & verify all targets
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          OUT_DIR: dist
+        run: ./scripts/package-release.sh
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-assets
+          path: |
+            dist/trilium_${{ needs.prepare.outputs.version }}_*
+            dist/checksums.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [prepare, verify, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: release-assets
+          path: release-assets
+
+      - name: Verify checksums & generate release notes
+        id: notes
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          (cd release-assets && sha256sum -c checksums.txt)
+
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+
+          version = os.environ["VERSION"]
+          tag = os.environ["TAG"]
+          repo = os.environ["REPO"]
+
+          def extract_changelog_section(paths: list[str], ver: str) -> str:
+              for path in paths:
+                  if not os.path.exists(path):
+                      continue
+                  with open(path, "r", encoding="utf-8") as f:
+                      text = f.read()
+                  m = re.search(
+                      rf"^##\s+v?{re.escape(ver)}\b[^\n]*\n(.*?)(?=^##\s+|\Z)",
+                      text,
+                      re.M | re.S,
+                  )
+                  if m:
+                      return m.group(1).strip()
+              return ""
+
+          changelog_notes = extract_changelog_section(["CHANGELOG.md"], version)
+          prev_tag = ""
+          if not changelog_notes:
+              tags = subprocess.check_output(
+                  ["git", "tag", "--merged", "HEAD", "--list", "v*", "--sort=-v:refname"],
+                  text=True,
+              ).splitlines()
+              prev_tag = next((t for t in tags if t != tag), "")
+              if prev_tag:
+                  log_range = f"{prev_tag}..HEAD"
+                  commits = subprocess.check_output(
+                      ["git", "log", "--no-merges", "--pretty=format:- %s (%h)", log_range],
+                      text=True,
+                  ).strip()
+                  if commits:
+                      changelog_notes = (
+                          f"{commits}\n\n"
+                          f"**Full Changelog**: https://github.com/{repo}/compare/{prev_tag}...{tag}"
+                      )
+
+          with open("release-assets/checksums.txt", "r", encoding="utf-8") as f:
+              checksums = f.read().strip()
+
+          parts = []
+          if changelog_notes:
+              parts += ["## What's Changed", "", changelog_notes, ""]
+
+          parts += [
+              "## Downloads",
+              "",
+              "| Platform | Architecture | Archive |",
+              "| --- | --- | --- |",
+              f"| **macOS** | Apple Silicon (`arm64`) | `trilium_{version}_darwin_arm64.tar.gz` |",
+              f"| **macOS** | Intel (`amd64`) | `trilium_{version}_darwin_amd64.tar.gz` |",
+              f"| **Linux** | x86_64 (`amd64`) | `trilium_{version}_linux_amd64.tar.gz` |",
+              f"| **Linux** | ARM64 (`arm64`) | `trilium_{version}_linux_arm64.tar.gz` |",
+              f"| **Windows** | x86_64 (`amd64`) | `trilium_{version}_windows_amd64.zip` |",
+              f"| **Windows** | ARM64 (`arm64`) | `trilium_{version}_windows_arm64.zip` |",
+              "",
+              "Each archive contains the `trilium` binary (`trilium.exe` on Windows), documentation, and the AI agent skill in `skills/trilium/`.",
+              "",
+              "Or install with Go (1.27+):",
+              "",
+              "```bash",
+              f"go install github.com/oyasmi/trilium-cli/cmd/trilium@{tag}",
+              "```",
+              "",
+              "## Checksums (SHA-256)",
+              "",
+              "```text",
+              checksums,
+              "```",
+              "",
+          ]
+
+          with open("RELEASE_NOTES.md", "w", encoding="utf-8") as f:
+              f.write("\n".join(parts))
+
+          has_changelog = bool(changelog_notes)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"has_changelog={'true' if has_changelog else 'false'}\n")
+          PY
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
+          HAS_CHANGELOG: ${{ steps.notes.outputs.has_changelog }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+            EDIT_ARGS=(
+              "${TAG}"
+              --title "trilium ${TAG}"
+              --notes-file RELEASE_NOTES.md
+            )
+            if [ "${IS_PRERELEASE}" = "true" ]; then
+              EDIT_ARGS+=(--prerelease)
+            else
+              EDIT_ARGS+=(--prerelease=false)
+            fi
+            gh release edit "${EDIT_ARGS[@]}"
+          else
+            CREATE_ARGS=(
+              "${TAG}"
+              release-assets/*
+              --title "trilium ${TAG}"
+              --notes-file RELEASE_NOTES.md
+            )
+            if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+              CREATE_ARGS+=(--target "${GITHUB_SHA}")
+            fi
+            if [ "${IS_PRERELEASE}" = "true" ]; then
+              CREATE_ARGS+=(--prerelease)
+            fi
+            if [ "${HAS_CHANGELOG}" != "true" ]; then
+              CREATE_ARGS+=(--generate-notes)
+            fi
+            gh release create "${CREATE_ARGS[@]}"
+          fi
