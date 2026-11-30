@@ -1,0 +1,45 @@
+$ trilium get missingA missingB
+stderr| error: Note 'missingA' not found. [NOTE_NOT_FOUND]
+stderr| hint: find note IDs with: trilium search <words>
+stderr| error: Note 'missingB' not found. [NOTE_NOT_FOUND]
+stderr| hint: find note IDs with: trilium search <words>
+exit: 3
+
+$ trilium get @today @tomorrow -c
+stderr| error: -c can't separate the content of several notes
+stderr| hint: use --json, or read one note at a time
+exit: 2
+
+$ trilium branch add script1 archive1
+cloned script1 into archive1 (branch archive1_script1)
+
+$ trilium mv script1 archive1 --from projects1
+stderr| error: script1 is already placed under archive1
+stderr| hint: to remove the old placement use: trilium branch rm script1 projects1
+exit: 2
+
+$ trilium search '#due <= TODAY-7'
+stderr| no matches
+
+$ trilium search x -n -1
+stderr| error: -n must be 0 or more
+exit: 2
+
+$ trilium create Root '<p>x</p>' --id root
+stderr| error: refusing to use reserved ID "root"
+exit: 2
+
+$ trilium rev get r0006
+---
+id: r0006
+note: meeting1
+title: [protected]
+type: text (text/html)
+created: 2026-10-25 16:00
+edited: 2026-10-25 16:00
+protected: yes (content is not readable through ETAPI)
+---
+
+$ trilium backup before_cleanup
+backup created on server: backup-before_cleanup.db
+

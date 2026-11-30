@@ -31,11 +31,10 @@ const maxRetries = 3
 // us); nil means only the exact bytes count.
 type change func(n *etapi.Note, old []byte) (updated []byte, kept func(stored []byte) bool, err error)
 
-// rewrite applies fn to a note's content with optimistic concurrency: the
-// blobId is compared right before writing and the stored content is read
-// back afterwards. ETAPI has no conditional write, so this narrows the
-// window for lost updates but can't close it: two writers can both pass the
-// check and the later write wins without either of them noticing.
+// rewrite applies fn to a note's content and reads the stored content back
+// afterwards to detect lost updates. ETAPI has no conditional write, so this
+// narrows the window for lost updates but can't close it: two writers can
+// both write and read back before a later write lands.
 //
 // With redo set (append), a write whose change was overwritten is redone.
 // Without it (edit), that case is reported as an unknown outcome instead,
@@ -48,13 +47,16 @@ func rewrite(ctx context.Context, c *etapi.Client, id string, fn change, redo bo
 			// Random backoff so that concurrent writers fall out of step.
 			select {
 			case <-ctx.Done():
-				return 0, 0, ctx.Err()
+				return 0, 0, afterWrite(ctx.Err(), wrote, verify)
 			case <-time.After(time.Duration(50+rand.IntN(250)) * time.Millisecond * time.Duration(attempt)):
 			}
 		}
 		n, err := c.GetNote(ctx, id)
 		if err != nil {
 			return 0, 0, afterWrite(err, wrote, verify)
+		}
+		if n.IsProtected {
+			return 0, 0, afterWrite(output.Fail("protected notes can't be read or changed through ETAPI", "%s is protected", id), wrote, verify)
 		}
 		if isBinaryNote(n) {
 			return 0, 0, output.Fail("replace it with: trilium put "+id+" -f <file>", "%s has binary content (%s) and can't be edited as text", id, n.Mime)
@@ -66,13 +68,6 @@ func rewrite(ctx context.Context, c *etapi.Client, id string, fn change, redo bo
 		updated, kept, err := fn(n, old)
 		if err != nil {
 			return 0, 0, afterWrite(err, wrote, verify)
-		}
-		latest, err := c.GetNote(ctx, id)
-		if err != nil {
-			return 0, 0, afterWrite(err, wrote, verify)
-		}
-		if latest.BlobID != n.BlobID {
-			continue
 		}
 		wrote = true
 		if err := c.PutContent(ctx, id, bytes.NewReader(updated), sendBinary(n.Type, n.Mime, updated)); err != nil {
@@ -140,7 +135,8 @@ newline is inserted when needed so that lines don't run together.`,
 					rt.warnNoTags(n.Type, piece)
 					warned = true
 				}
-				kept := func(stored []byte) bool { return len(piece) == 0 || bytes.Contains(stored, piece) }
+				oldCount := bytes.Count(old, piece)
+				kept := func(stored []byte) bool { return len(piece) == 0 || bytes.Count(stored, piece) > oldCount }
 				return joinContent(n.Type, old, piece, top), kept, nil
 			}, true)
 			if err != nil {

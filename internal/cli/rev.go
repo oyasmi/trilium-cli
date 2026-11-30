@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -95,30 +96,39 @@ func revGetCmd(rt *Runtime) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			binary := content.BinaryType(r.Type, r.Mime)
-			if binary && out == "" {
-				if text {
-					return output.Fail("save it with: trilium rev get "+id+" -o <file>", "revision %s has binary content (%s)", id, r.Mime)
+			if r.IsProtected {
+				if text || out != "" {
+					return output.Fail("protected notes can't be read or changed through ETAPI", "revision %s is protected", id)
 				}
 				if rt.JSON {
 					return output.JSONL(rt.Stdout, r)
 				}
-				fmt.Fprint(rt.Stdout, output.RevisionHeader(r, output.BinaryNotice(r.Mime, "trilium rev get "+id+" -o <file>"), rt.Loc))
+				fmt.Fprint(rt.Stdout, output.RevisionHeader(r, "", rt.Loc))
 				return nil
 			}
-			data, err := c.GetRevisionContent(ctx, id)
-			if err != nil {
-				return err
-			}
 			if out != "" {
-				if err := rt.writeOut(out, data); err != nil {
+				written, err := rt.streamOut(out, func(w io.Writer) (int64, error) {
+					return c.GetRevisionContentTo(ctx, id, w)
+				})
+				if err != nil {
 					return err
 				}
 				if out == "-" {
 					return nil
 				}
-				return rt.emit(map[string]any{"revisionId": id, "file": out, "bytes": len(data)},
-					fmt.Sprintf("saved %s to %s (%d bytes)", id, out, len(data)))
+				return rt.emit(map[string]any{"revisionId": id, "file": out, "bytes": written},
+					fmt.Sprintf("saved %s to %s (%d bytes)", id, out, written))
+			}
+			binary := content.BinaryType(r.Type, r.Mime)
+			if binary {
+				return printBinaryRev(rt, r, text)
+			}
+			data, err := c.GetRevisionContent(ctx, id)
+			if err != nil {
+				return err
+			}
+			if content.IsBinary(r.Type, r.Mime, data) {
+				return printBinaryRev(rt, r, text)
 			}
 			notice := ""
 			if text && r.Type == content.TypeText {
@@ -148,6 +158,17 @@ func revGetCmd(rt *Runtime) *cobra.Command {
 	cmd.Flags().BoolVar(&text, "text", false, "plain-text view of text revisions (read-only)")
 	cmd.Flags().StringVarP(&out, "output", "o", "", "save the raw content to FILE (- for stdout)")
 	return cmd
+}
+
+func printBinaryRev(rt *Runtime, r *etapi.Revision, text bool) error {
+	if text {
+		return output.Fail("save it with: trilium rev get "+r.RevisionID+" -o <file>", "revision %s has binary content (%s)", r.RevisionID, r.Mime)
+	}
+	if rt.JSON {
+		return output.JSONL(rt.Stdout, r)
+	}
+	fmt.Fprint(rt.Stdout, output.RevisionHeader(r, output.BinaryNotice(r.Mime, "trilium rev get "+r.RevisionID+" -o <file>"), rt.Loc))
+	return nil
 }
 
 func revAddCmd(rt *Runtime) *cobra.Command {

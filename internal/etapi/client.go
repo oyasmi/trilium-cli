@@ -10,10 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -98,16 +99,29 @@ func (e *NetworkError) Error() string { return fmt.Sprintf("could not reach %s: 
 func (e *NetworkError) Unwrap() error { return e.Err }
 
 type request struct {
-	method      string
-	path        string
-	query       url.Values
-	body        io.Reader
-	contentType string
+	method        string
+	path          string
+	query         url.Values
+	body          io.Reader
+	contentType   string
+	contentLength int64
 }
 
 // do performs a request and returns the status and the full (decoded) body.
 // Non-2xx responses are turned into *Error.
 func (c *Client) do(ctx context.Context, r request) (int, []byte, error) {
+	var buf bytes.Buffer
+	status, _, err := c.doStream(ctx, r, &buf)
+	if err != nil {
+		return 0, nil, err
+	}
+	return status, buf.Bytes(), nil
+}
+
+// doStream performs a request and streams a 2xx response body into dst.
+// GET requests are retried on transient failures as long as nothing has been
+// written to dst yet.
+func (c *Client) doStream(ctx context.Context, r request, dst io.Writer) (int, int64, error) {
 	u := c.base + r.path
 	if len(r.query) > 0 {
 		u += "?" + r.query.Encode()
@@ -121,27 +135,20 @@ func (c *Client) do(ctx context.Context, r request) (int, []byte, error) {
 		if i > 0 {
 			select {
 			case <-ctx.Done():
-				return 0, nil, ctx.Err()
+				return 0, 0, ctx.Err()
 			case <-time.After(c.retryDelay << (i - 1)):
 			}
 		}
-		status, body, err := c.once(ctx, r, u)
+		status, n, err := c.onceStream(ctx, r, u, dst)
 		if err == nil {
-			return status, body, nil
+			return status, n, nil
 		}
 		lastErr = err
-		if !retryable(err) {
+		if n > 0 || !retryable(err) {
 			break
 		}
 	}
-	return 0, nil, lastErr
-}
-
-// isDialError reports whether the connection was never made, so the
-// request cannot have reached the server.
-func isDialError(err error) bool {
-	var oe *net.OpError
-	return errors.As(err, &oe) && oe.Op == "dial"
+	return 0, 0, lastErr
 }
 
 func retryable(err error) bool {
@@ -159,10 +166,22 @@ func retryable(err error) bool {
 	return false
 }
 
-func (c *Client) once(ctx context.Context, r request, u string) (int, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, r.method, u, r.body)
+func (c *Client) onceStream(ctx context.Context, r request, u string, dst io.Writer) (int, int64, error) {
+	isWrite := r.method != http.MethodGet
+	var sent atomic.Bool
+	reqCtx := ctx
+	if isWrite {
+		reqCtx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			WroteHeaders: func() { sent.Store(true) },
+			WroteRequest: func(httptrace.WroteRequestInfo) { sent.Store(true) },
+		})
+	}
+	req, err := http.NewRequestWithContext(reqCtx, r.method, u, r.body)
 	if err != nil {
-		return 0, nil, err
+		return 0, 0, err
+	}
+	if r.contentLength > 0 {
+		req.ContentLength = r.contentLength
 	}
 	// Accept-Encoding is deliberately left unset: the transport then asks for
 	// gzip and decodes it, which matters because Trilium gzips anything over
@@ -175,9 +194,12 @@ func (c *Client) once(ctx context.Context, r request, u string) (int, []byte, er
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return 0, nil, ctx.Err()
+			if isWrite && sent.Load() {
+				return 0, 0, &NetworkError{URL: c.base, Err: ctx.Err(), MaybeApplied: true}
+			}
+			return 0, 0, ctx.Err()
 		}
-		return 0, nil, &NetworkError{URL: c.base, Err: err, MaybeApplied: r.method != http.MethodGet && !isDialError(err)}
+		return 0, 0, &NetworkError{URL: c.base, Err: err, MaybeApplied: isWrite && sent.Load()}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var rd io.Reader = resp.Body
@@ -185,19 +207,26 @@ func (c *Client) once(ctx context.Context, r request, u string) (int, []byte, er
 		// Only reached when the transport did not decode it for us.
 		gz, err := gzip.NewReader(resp.Body)
 		if err != nil {
-			return 0, nil, &NetworkError{URL: c.base, Err: fmt.Errorf("bad gzip response: %w", err)}
+			return 0, 0, &NetworkError{URL: c.base, Err: fmt.Errorf("bad gzip response: %w", err), MaybeApplied: isWrite}
 		}
 		defer func() { _ = gz.Close() }()
 		rd = gz
 	}
-	body, err := io.ReadAll(rd)
-	if err != nil {
-		return 0, nil, &NetworkError{URL: c.base, Err: err, MaybeApplied: r.method != http.MethodGet}
-	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return resp.StatusCode, body, nil
+		if dst == nil {
+			dst = io.Discard
+		}
+		n, err := io.Copy(dst, rd)
+		if err != nil {
+			return 0, n, &NetworkError{URL: c.base, Err: err, MaybeApplied: isWrite}
+		}
+		return resp.StatusCode, n, nil
 	}
-	return resp.StatusCode, nil, decodeError(resp.StatusCode, body)
+	body, err := io.ReadAll(io.LimitReader(rd, 64<<10))
+	if err != nil {
+		return 0, 0, &NetworkError{URL: c.base, Err: err, MaybeApplied: isWrite}
+	}
+	return resp.StatusCode, 0, decodeError(resp.StatusCode, body)
 }
 
 func decodeError(status int, body []byte) error {
@@ -208,7 +237,28 @@ func decodeError(status int, body []byte) error {
 		}
 		return &e
 	}
-	return &Error{Status: status, Message: fmt.Sprintf("HTTP %d from server", status)}
+	msg := fmt.Sprintf("HTTP %d from server", status)
+	if summary := plainErrorSummary(body); summary != "" {
+		msg += ": " + summary
+	}
+	return &Error{Status: status, Message: msg}
+}
+
+// plainErrorSummary extracts a short single-line excerpt from non-HTML error
+// bodies (e.g. reverse proxy 413/403 plain text) for troubleshooting.
+func plainErrorSummary(body []byte) string {
+	s := strings.TrimSpace(string(body))
+	if s == "" || strings.HasPrefix(s, "<") {
+		return ""
+	}
+	if line, _, ok := strings.Cut(s, "\n"); ok {
+		s = strings.TrimSpace(line)
+	}
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > 160 {
+		s = s[:160] + "…"
+	}
+	return s
 }
 
 func (c *Client) getJSON(ctx context.Context, path string, q url.Values, out any) error {

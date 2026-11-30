@@ -130,7 +130,7 @@ warning: text notes store HTML; this content has no tags and will render as one 
     - 表格的单元格用 ` | ` 分隔，每行一行；
     - `pre` 内的空白原样保留；
     - `img` 写成 `[image: <src>]`；
-    - 内部链接（`href` 以 `#root/` 开头）写成 `链接文字 [<noteId>]`，外部链接只保留文字；
+    - 内部链接（`href` 以 `#root` / `#root/` 开头）写成 `链接文字 [<noteId>]`，外部 `http(s)` 链接在文字与 URL 不同时写成 `链接文字 (<url>)`；
     - HTML 实体解码；连续的多个空行合并成一个。
 - **二进制内容**（image 类型，或者 mime 不是文本的 file 类型）永远不输出到 stdout，没有 `-o` 时也不下载。输出时提示：`content: binary (image/png), save with: trilium get <id> -o <file>`。
 - `-o FILE` 把原始内容写入文件，`-o -` 表示显式写到 stdout。
@@ -303,7 +303,7 @@ trilium search <query...> [-n 20] [--in <note>] [--depth eqN|ltN|gtN]
   ```
   hint: values containing '.' or '-' must be quoted, e.g. note.title="hello.py"
   ```
-- `trilium help search` 输出一份精简的搜索语法速查，内容和 skill 的 `references/search.md` 一致。
+- `trilium help search` 先输出 `search` 命令的用法和参数，再附带一份精简的搜索语法速查（与 skill 的 `references/search.md` 一致）。
 
 #### 5.2 `ls [note]`
 
@@ -369,9 +369,8 @@ trilium append <note> [content] [-f FILE] [--top] [--force]
 - 把内容加到原文末尾；`--top` 改为加到开头。
 - **换行规则**：对非 text 类型（code 等），如果原文非空且不以 `\n` 结尾（用 `--top` 时是新内容不以 `\n` 结尾），自动补一个 `\n`，避免两行粘在一起。text 类型（HTML）只做字节拼接，不补任何东西。帮助里要写明这条规则。
 - 二进制笔记拒绝执行。
-- 实现：先读取 `blobId` 和内容，在本地拼接，写入前再 `GET /notes/{id}` 比对 `blobId`。如果发现被别人改过，就基于新内容重新计算，最多重试 3 次；仍然失败时报错 `note changed concurrently, please retry`。
-  - 实施补充：两个写入者可能同时通过 `blobId` 检查然后互相覆盖。所以写入后再读一次内容：与写入的字节完全相同即成功；不同说明有别人紧接着写入，`append` 检查自己的片段是否还在，不在就随机退避后重做（计入 3 次）。
-  - **局限（审查 F4）**：ETAPI 没有条件写入。两个写入者都通过检查、都读回自己的结果之后，后写的一方仍会覆盖前者，双方都无法察觉。所以 CLI 只承诺"尽力检测冲突"，文档要求同一条笔记只由一个写入者修改；共享日志改为每条记录一条笔记。
+- 实现：先读取元数据和内容，在本地拼接并写入，写入后再读一次内容验证：与写入的字节完全相同即成功；不同说明有别人紧接着写入，`append` 检查自己的片段出现次数是否比写入前增加，没有增加就随机退避后重做（最多重试 3 次）。
+  - **局限（审查 F4）**：ETAPI 没有条件写入。两个写入者都写入并读回自己的结果之后，后写的一方仍会覆盖前者，双方都无法察觉。所以 CLI 只承诺"尽力检测冲突"，文档要求同一条笔记只由一个写入者修改；共享日志改为每条记录一条笔记。
   - 一旦发出过写入，后续的任何错误都不能再说"nothing was changed"：报告 `… the result is unknown` 或 `your change may be missing`，并提示用 `get -c` 核对。
 - 输出：
   ```

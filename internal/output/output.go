@@ -201,6 +201,9 @@ func RevisionHeader(r *etapi.Revision, content string, loc *time.Location) strin
 	if r.UTCDateLastEdited != "" {
 		kv(&b, "edited", Time(r.UTCDateLastEdited, loc))
 	}
+	if r.IsProtected {
+		kv(&b, "protected", "yes (content is not readable through ETAPI)")
+	}
 	if content != "" {
 		kv(&b, "content", content)
 	}

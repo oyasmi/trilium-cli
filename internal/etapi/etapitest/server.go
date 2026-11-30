@@ -129,6 +129,30 @@ func (s *Server) AddAttachment(owner, role, mime, title string, content []byte) 
 	return id
 }
 
+// AddRevision adds a revision directly (test setup).
+func (s *Server) AddRevision(noteID, typ, mime, title string, content []byte, protected bool) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := s.nextID("r")
+	ts := s.now()
+	s.revisions[id] = &revision{
+		Revision: etapi.Revision{
+			RevisionID: id, NoteID: noteID, Type: typ, Mime: mime, Title: title,
+			IsProtected: protected, UTCDateCreated: ts, UTCDateLastEdited: ts,
+			ContentLength: len([]rune(string(content))),
+		},
+		content: slices.Clone(content),
+	}
+	return id
+}
+
+// SetProtected toggles isProtected on a note (test setup).
+func (s *Server) SetProtected(id string, protected bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.notes[id].IsProtected = protected
+}
+
 // SetContent replaces a note's content directly (e.g. a concurrent writer).
 func (s *Server) SetContent(id string, b []byte) {
 	n := s.notes[id]
@@ -657,7 +681,7 @@ func (s *Server) noteSub(r *http.Request, id, sub string) (int, []byte, string, 
 		rid := s.nextID("r")
 		ts := s.now()
 		s.revisions[rid] = &revision{Revision: etapi.Revision{RevisionID: rid, NoteID: id, Type: n.Type, Mime: n.Mime, Title: n.Title,
-			UTCDateCreated: ts, UTCDateLastEdited: n.UTCDateModified, ContentLength: len([]rune(string(n.content)))}, content: slices.Clone(n.content)}
+			IsProtected: n.IsProtected, UTCDateCreated: ts, UTCDateLastEdited: n.UTCDateModified, ContentLength: len([]rune(string(n.content)))}, content: slices.Clone(n.content)}
 		return 204, nil, "", nil
 	case "revisions":
 		var out []etapi.Revision

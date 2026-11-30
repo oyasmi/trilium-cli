@@ -1,10 +1,14 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -196,16 +200,56 @@ func checkCycle(ctx context.Context, c *etapi.Client, noteID, newParent string) 
 	return nil
 }
 
-// writeOut saves data to a file, or to stdout for "-".
-func (rt *Runtime) writeOut(path string, data []byte) error {
+// streamOut streams data to a file (atomically when WriteStream is set), or to stdout for "-".
+func (rt *Runtime) streamOut(path string, write func(io.Writer) (int64, error)) (int64, error) {
 	if path == "-" {
-		_, err := rt.Stdout.Write(data)
-		return err
+		return write(rt.Stdout)
 	}
-	if err := rt.WriteFile(path, data); err != nil {
-		return output.Fail("", "can't write %s: %v", path, err)
+	if rt.WriteStream != nil {
+		return rt.WriteStream(path, write)
 	}
-	return nil
+	var buf bytes.Buffer
+	n, err := write(&buf)
+	if err != nil {
+		return 0, err
+	}
+	if err := rt.WriteFile(path, buf.Bytes()); err != nil {
+		return 0, output.Fail("", "can't write %s: %v", path, err)
+	}
+	return n, nil
+}
+
+// WriteFileAtomic streams content to a temporary file next to name and renames
+// it into place on success, avoiding partial files on failure or interruption.
+func WriteFileAtomic(name string, write func(io.Writer) (int64, error)) (int64, error) {
+	dir := filepath.Dir(name)
+	tmp, err := os.CreateTemp(dir, ".trilium-*.tmp")
+	if err != nil {
+		return 0, output.Fail("", "can't write %s: %v", name, err)
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	n, err := write(tmp)
+	if err != nil {
+		cleanup()
+		return 0, err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		cleanup()
+		return 0, output.Fail("", "can't write %s: %v", name, err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return 0, output.Fail("", "can't write %s: %v", name, err)
+	}
+	if err := os.Rename(tmpName, name); err != nil {
+		_ = os.Remove(tmpName)
+		return 0, output.Fail("", "can't write %s: %v", name, err)
+	}
+	return n, nil
 }
 
 func intPtr(cmd *cobra.Command, name string, v int) *int {

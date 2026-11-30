@@ -207,9 +207,16 @@ func (w *textWriter) node(n *html.Node) {
 	case atom.Img:
 		w.text("[image: " + attr(n, "src") + "]")
 	case atom.A:
+		start := w.b.Len()
 		w.children(n)
-		if id, ok := internalLink(attr(n, "href")); ok {
+		href := strings.TrimSpace(attr(n, "href"))
+		if id, ok := internalLink(href); ok {
 			w.text(" [" + id + "]")
+		} else if externalLink(href) {
+			label := strings.TrimSpace(w.b.String()[start:])
+			if label != href {
+				w.text(" (" + href + ")")
+			}
 		}
 	case atom.P, atom.Div, atom.Blockquote, atom.Figure, atom.Aside, atom.Section,
 		atom.Article, atom.Header, atom.Footer, atom.Nav, atom.Main, atom.Table,
@@ -289,9 +296,12 @@ func hasAttr(n *html.Node, key string) bool {
 	return false
 }
 
-// internalLink extracts the target note ID from "#root/a/b/noteId".
+// internalLink extracts the target note ID from "#root" or "#root/a/b/noteId".
 func internalLink(href string) (string, bool) {
-	rest, ok := strings.CutPrefix(href, "#root")
+	if href == "#root" {
+		return "root", true
+	}
+	rest, ok := strings.CutPrefix(href, "#root/")
 	if !ok {
 		return "", false
 	}
@@ -303,6 +313,10 @@ func internalLink(href string) (string, bool) {
 		return "root", true
 	}
 	return rest[strings.LastIndexByte(rest, '/')+1:], true
+}
+
+func externalLink(href string) bool {
+	return strings.HasPrefix(href, "http://") || strings.HasPrefix(href, "https://")
 }
 
 var blankLines = regexp.MustCompile(`\n{3,}`)

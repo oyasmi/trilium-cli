@@ -239,3 +239,19 @@ func TestPlainTextSmall(t *testing.T) {
 		}
 	}
 }
+
+func TestPlainTextLinks(t *testing.T) {
+	cases := map[string]string{
+		`<p><a href="#root-section">Section</a></p>`:                   "Section\n",
+		`<p><a href="#root">Home</a></p>`:                              "Home [root]\n",
+		`<p><a href="#root/a/b?x=1">Target</a></p>`:                    "Target [b]\n",
+		`<p><a href="https://example.com">Docs</a></p>`:                "Docs (https://example.com)\n",
+		`<p><a href="https://example.com">https://example.com</a></p>`: "https://example.com\n",
+		`<p><a href="mailto:a@example.com">Email</a></p>`:              "Email\n",
+	}
+	for in, want := range cases {
+		if got := PlainText(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}

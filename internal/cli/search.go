@@ -27,6 +27,9 @@ Full syntax: trilium help search`,
   trilium search 'note.title *= "report"' --sort dateModified --desc -n 5`,
 		Args: minArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if limit < 0 {
+				return output.Usage("", "-n must be 0 or more")
+			}
 			refs := []string{}
 			if in != "" {
 				refs = append(refs, in)
@@ -47,7 +50,12 @@ Full syntax: trilium help search`,
 				p.OrderDirection = "desc"
 			}
 			if limit > 0 {
+				// Ask for extra rows to detect truncation; --in returns the
+				// ancestor itself as one of the rows, so ask for one more.
 				p.Limit = limit + 1
+				if p.AncestorNoteID != "" {
+					p.Limit = limit + 2
+				}
 			}
 			res, err := c.Search(cmd.Context(), p)
 			if err != nil {
@@ -67,6 +75,10 @@ Full syntax: trilium help search`,
 				notes, more = notes[:limit], true
 			}
 			if len(notes) == 0 {
+				if more {
+					rt.info("0 shown; more available (use -n)")
+					return nil
+				}
 				rt.info("no matches")
 				if needsQuotes(query) {
 					rt.info(`hint: values containing '.' or '-' must be quoted, e.g. note.title="hello.py"`)
@@ -83,7 +95,7 @@ Full syntax: trilium help search`,
 				rt.println(output.NoteLine(&notes[i], long, rt.Loc))
 			}
 			if more {
-				rt.info("%d shown; more available (use -n)", limit)
+				rt.info("%d shown; more available (use -n)", len(notes))
 			}
 			return nil
 		},
@@ -101,15 +113,26 @@ Full syntax: trilium help search`,
 }
 
 // unquotedValue finds comparison values that are not quoted.
-var unquotedValue = regexp.MustCompile(`(?:!=|\*=\*|\*=|=\*|%=|>=|<=|=|>|<)\s*([^\s"'` + "`" + `()]+)`)
+var (
+	unquotedValue = regexp.MustCompile(`(?:!=|\*=\*|\*=|=\*|%=|>=|<=|=|>|<)\s*([^\s"'` + "`" + `()]+)`)
+	numericValue  = regexp.MustCompile(`^[+-]?\d+(?:\.\d+)?$`)
+	relDateValue  = regexp.MustCompile(`^(?i)(?:NOW|TODAY|MONTH|YEAR)[+-]\d+$`)
+)
 
 // needsQuotes reports whether the query compares against an unquoted value
-// containing '.' or '-', which Trilium silently fails to match.
+// containing '.' or '-', which Trilium silently fails to match. Numeric
+// literals and relative date expressions (e.g. TODAY-7) are excluded because
+// Trilium parses them unquoted.
 func needsQuotes(q string) bool {
 	for _, m := range unquotedValue.FindAllStringSubmatch(q, -1) {
-		if strings.ContainsAny(m[1], ".-") {
-			return true
+		v := m[1]
+		if !strings.ContainsAny(v, ".-") {
+			continue
 		}
+		if numericValue.MatchString(v) || relDateValue.MatchString(v) {
+			continue
+		}
+		return true
 	}
 	return false
 }

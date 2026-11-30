@@ -6,12 +6,14 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -34,6 +36,9 @@ Deleted notes that can be restored are marked; restore them with: trilium undele
   trilium history --in <project> -n 50`,
 		Args: exactArgs(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if limit < 0 {
+				return output.Usage("", "-n must be 0 or more")
+			}
 			refs := []string{}
 			if in != "" {
 				refs = append(refs, in)
@@ -100,15 +105,46 @@ func dedupe(in []etapi.RecentChange) []etapi.RecentChange {
 	return out
 }
 
-var unsafeFileChars = regexp.MustCompile(`[/\\:*?"<>|\x00-\x1f]+`)
+var (
+	unsafeFileChars = regexp.MustCompile(`[/\\:*?"<>|\x00-\x1f]+`)
+	winReservedName = regexp.MustCompile(`^(?i)(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)`)
+)
 
-// fileName turns a note title into a safe file name.
+const maxFileNameBytes = 200
+
+// fileName turns a note title into a cross-platform safe file name.
 func fileName(title, fallback string) string {
 	s := strings.Trim(unsafeFileChars.ReplaceAllString(title, "_"), " .")
+	if len(s) > maxFileNameBytes {
+		s = truncateUTF8(s, maxFileNameBytes)
+		s = strings.TrimRight(s, " .")
+	}
 	if s == "" {
 		return fallback
 	}
+	if winReservedName.MatchString(s) {
+		s = "_" + s
+	}
 	return s
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := 0
+	for i := range s {
+		if i > maxBytes {
+			break
+		}
+		n = i
+	}
+	if n == 0 && len(s) > 0 {
+		// Safety fallback if the first rune exceeds maxBytes (impossible for 200).
+		_, size := utf8.DecodeRuneInString(s)
+		return s[:min(size, len(s))]
+	}
+	return s[:n]
 }
 
 func exportCmd(rt *Runtime) *cobra.Command {
@@ -137,18 +173,17 @@ func exportCmd(rt *Runtime) *cobra.Command {
 				}
 				out = "./" + fileName(n.Title, t.ID) + ".zip"
 			}
-			data, err := c.Export(ctx, t.ID, format)
+			written, err := rt.streamOut(out, func(w io.Writer) (int64, error) {
+				return c.ExportTo(ctx, t.ID, format, w)
+			})
 			if err != nil {
-				return err
-			}
-			if err := rt.writeOut(out, data); err != nil {
 				return err
 			}
 			if out == "-" {
 				return nil
 			}
-			return rt.emit(map[string]any{"noteId": t.ID, "file": out, "bytes": len(data)},
-				fmt.Sprintf("exported %s to %s (%s)", t, out, output.HumanSize(int64(len(data)))))
+			return rt.emit(map[string]any{"noteId": t.ID, "file": out, "bytes": written},
+				fmt.Sprintf("exported %s to %s (%s)", t, out, output.HumanSize(written)))
 		},
 	}
 	cmd.Flags().StringVarP(&out, "output", "o", "", "zip file to write (- for stdout)")
@@ -172,9 +207,31 @@ not convert anything itself).`,
 			if ext != ".zip" && ext != ".md" && ext != ".markdown" {
 				return output.Usage("", "can import .zip or .md files, not %q", filepath.Base(path))
 			}
-			data, err := os.ReadFile(path)
-			if err != nil {
-				return output.Usage("", "can't read %s: %v", path, err)
+			var (
+				mdData  []byte
+				zipFile *os.File
+				zipSize int64
+			)
+			if ext == ".zip" {
+				f, err := os.Open(path)
+				if err != nil {
+					return output.Usage("", "can't read %s: %v", path, err)
+				}
+				defer func() { _ = f.Close() }()
+				fi, err := f.Stat()
+				if err != nil {
+					return output.Usage("", "can't read %s: %v", path, err)
+				}
+				if fi.IsDir() {
+					return output.Usage("", "can't read %s: is a directory", path)
+				}
+				zipFile, zipSize = f, fi.Size()
+			} else {
+				var err error
+				mdData, err = os.ReadFile(path)
+				if err != nil {
+					return output.Usage("", "can't read %s: %v", path, err)
+				}
 			}
 			c, ts, err := rt.setup(cmd.Context(), args[0])
 			if err != nil {
@@ -184,16 +241,20 @@ not convert anything itself).`,
 				return err
 			}
 			ctx := cmd.Context()
-			if ext != ".zip" {
-				info, err := c.AppInfo(ctx)
-				if err != nil {
-					return err
+			var res *etapi.NoteWithBranch
+			if zipFile != nil {
+				res, err = c.ImportSized(ctx, ts[0].ID, zipFile, zipSize)
+			} else {
+				info, infoErr := c.AppInfo(ctx)
+				if infoErr != nil {
+					return infoErr
 				}
-				if data, err = markdownZip(filepath.Base(path), data, info.AppVersion); err != nil {
-					return err
+				packed, packErr := markdownZip(filepath.Base(path), mdData, info.AppVersion)
+				if packErr != nil {
+					return packErr
 				}
+				res, err = c.ImportSized(ctx, ts[0].ID, bytes.NewReader(packed), int64(len(packed)))
 			}
-			res, err := c.Import(ctx, ts[0].ID, bytes.NewReader(data))
 			if err != nil {
 				return err
 			}
@@ -308,22 +369,22 @@ func infoCmd(rt *Runtime) *cobra.Command {
 				return err
 			}
 			ctx := cmd.Context()
+			// Verify connectivity and auth first so a bad token only triggers
+			// one 401 instead of three concurrent ones against rate limits.
+			app, err := c.AppInfo(ctx)
+			if err != nil {
+				return err
+			}
 			var (
 				wg      sync.WaitGroup
-				app     *etapi.AppInfo
 				m       *etapi.Metrics
-				appErr  error
 				metrErr error
 				inbox   []etapi.Note
 				inbErr  error
 			)
-			wg.Go(func() { app, appErr = c.AppInfo(ctx) })
 			wg.Go(func() { m, metrErr = c.Metrics(ctx) })
 			wg.Go(func() { inbox, inbErr = c.Search(ctx, etapi.SearchParams{Search: "#inbox", Limit: 1}) })
 			wg.Wait()
-			if appErr != nil {
-				return appErr
-			}
 			agent := rt.cfg.Agent
 			if rt.JSON {
 				v := map[string]any{"server": rt.cfg.Server, "appInfo": app, "auth": "ok", "agent": agent}
@@ -370,7 +431,7 @@ func backupCmd(rt *Runtime) *cobra.Command {
 		Use:     "backup [name]",
 		Short:   "Create a database backup on the server",
 		Long:    "Create a database backup on the Trilium server, named backup-<name>.db (default name: now).",
-		Example: "  trilium backup before-cleanup",
+		Example: "  trilium backup before_cleanup",
 		Args:    rangeArgs(0, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := "now"

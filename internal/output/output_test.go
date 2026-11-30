@@ -66,6 +66,13 @@ func TestHeaders(t *testing.T) {
 	testutil.Golden(t, "headers", b.String())
 }
 
+func TestProtectedRevisionHeader(t *testing.T) {
+	got := RevisionHeader(&etapi.Revision{RevisionID: "R3", NoteID: "n1", Title: "[protected]", Type: "text", Mime: "text/html", IsProtected: true}, "", loc)
+	if !strings.Contains(got, "protected: yes (content is not readable through ETAPI)\n") {
+		t.Errorf("missing protected line:\n%s", got)
+	}
+}
+
 func TestTime(t *testing.T) {
 	cases := map[string]string{
 		"2026-10-25 08:35:57.952Z": "2026-10-25 16:35",

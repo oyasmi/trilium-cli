@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 
@@ -57,20 +58,24 @@ notes). Binary content is never printed; save it with -o FILE.
 			if o.out != "" && (o.metaOnly || o.text) {
 				return output.Usage("", "-o saves the raw content; it can't be combined with -m or --text")
 			}
+			if o.contentOnly && len(args) > 1 && !rt.JSON {
+				return output.Usage("use --json, or read one note at a time", "-c can't separate the content of several notes")
+			}
 			c, ts, err := rt.setup(cmd.Context(), args...)
 			if err != nil {
 				return err
 			}
-			if o.contentOnly && len(args) > 1 && !rt.JSON {
-				return output.Usage("use --json, or read one note at a time", "-c can't separate the content of several notes")
+			if o.out != "" {
+				return saveNoteContent(cmd.Context(), rt, c, ts[0].ID, o.out)
 			}
 			results := fetchNotes(cmd.Context(), c, ts, o)
 			// One bad ID must not hide the others: print what was fetched,
-			// report each failure on stderr, and exit with the first error.
-			var firstErr error
+			// report each failure on stderr in argument order, and exit with
+			// the first failure's code.
+			firstCode := 0
 			printed := 0
-			for i, r := range results {
-				if r.err == nil && o.out == "" {
+			for _, r := range results {
+				if r.err == nil {
 					if printed > 0 && !rt.JSON {
 						rt.println("")
 					}
@@ -79,19 +84,17 @@ notes). Binary content is never printed; save it with -o FILE.
 					}
 				}
 				if r.err != nil {
-					if firstErr == nil {
-						firstErr = r.err
-					} else {
-						text, _ := errText(rt, r.err)
-						fmt.Fprint(rt.Stderr, text)
+					text, code := errText(rt, r.err)
+					fmt.Fprint(rt.Stderr, text)
+					if firstCode == 0 {
+						firstCode = code
 					}
-					continue
-				}
-				if o.out != "" {
-					return saveContent(rt, ts[i].ID, o.out, r)
 				}
 			}
-			return firstErr
+			if firstCode != 0 {
+				return &reportedError{code: firstCode}
+			}
+			return nil
 		},
 	}
 	f := cmd.Flags()
@@ -134,15 +137,25 @@ func fetchNotes(ctx context.Context, c *etapi.Client, ts []target, o getOpts) []
 	return results
 }
 
-func saveContent(rt *Runtime, id, path string, r getResult) error {
-	if err := rt.writeOut(path, r.content); err != nil {
+func saveNoteContent(ctx context.Context, rt *Runtime, c *etapi.Client, id, path string) error {
+	n, err := c.GetNote(ctx, id)
+	if err != nil {
+		return err
+	}
+	if n.IsProtected {
+		return output.Fail("protected notes can't be read or changed through ETAPI", "%s is protected", id)
+	}
+	written, err := rt.streamOut(path, func(w io.Writer) (int64, error) {
+		return c.GetContentTo(ctx, id, w)
+	})
+	if err != nil {
 		return err
 	}
 	if path != "-" {
 		if rt.JSON {
-			return output.JSONL(rt.Stdout, map[string]any{"noteId": id, "file": path, "bytes": len(r.content)})
+			return output.JSONL(rt.Stdout, map[string]any{"noteId": id, "file": path, "bytes": written})
 		}
-		rt.printf("saved %s to %s (%d bytes)\n", id, path, len(r.content))
+		rt.printf("saved %s to %s (%d bytes)\n", id, path, written)
 	}
 	return nil
 }

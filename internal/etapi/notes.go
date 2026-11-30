@@ -47,10 +47,21 @@ func (c *Client) GetContent(ctx context.Context, id string) ([]byte, error) {
 	return body, err
 }
 
+// GetContentTo streams GET /notes/{id}/content into dst.
+func (c *Client) GetContentTo(ctx context.Context, id string, dst io.Writer) (int64, error) {
+	_, n, err := c.doStream(ctx, request{method: http.MethodGet, path: "/notes/" + esc(id) + "/content"}, dst)
+	return n, err
+}
+
 // PutContent calls PUT /notes/{id}/content. Binary content is sent as
 // application/octet-stream, everything else as text/plain.
 func (c *Client) PutContent(ctx context.Context, id string, body io.Reader, binary bool) error {
-	_, _, err := c.do(ctx, request{method: http.MethodPut, path: "/notes/" + esc(id) + "/content", body: body, contentType: contentType(binary)})
+	return c.PutContentSized(ctx, id, body, 0, binary)
+}
+
+// PutContentSized calls PUT /notes/{id}/content with an optional Content-Length.
+func (c *Client) PutContentSized(ctx context.Context, id string, body io.Reader, size int64, binary bool) error {
+	_, _, err := c.do(ctx, request{method: http.MethodPut, path: "/notes/" + esc(id) + "/content", body: body, contentType: contentType(binary), contentLength: size})
 	return err
 }
 
@@ -96,9 +107,24 @@ func (c *Client) Export(ctx context.Context, id, format string) ([]byte, error) 
 	return body, err
 }
 
+// ExportTo streams GET /notes/{id}/export directly into dst.
+func (c *Client) ExportTo(ctx context.Context, id, format string, dst io.Writer) (int64, error) {
+	q := url.Values{}
+	if format != "" {
+		q.Set("format", format)
+	}
+	_, n, err := c.doStream(ctx, request{method: http.MethodGet, path: "/notes/" + esc(id) + "/export", query: q}, dst)
+	return n, err
+}
+
 // Import calls POST /notes/{id}/import with a zip file.
 func (c *Client) Import(ctx context.Context, parentID string, zip io.Reader) (*NoteWithBranch, error) {
-	_, body, err := c.do(ctx, request{method: http.MethodPost, path: "/notes/" + esc(parentID) + "/import", body: zip, contentType: "application/octet-stream"})
+	return c.ImportSized(ctx, parentID, zip, 0)
+}
+
+// ImportSized calls POST /notes/{id}/import with an optional Content-Length.
+func (c *Client) ImportSized(ctx context.Context, parentID string, zip io.Reader, size int64) (*NoteWithBranch, error) {
+	_, body, err := c.do(ctx, request{method: http.MethodPost, path: "/notes/" + esc(parentID) + "/import", body: zip, contentType: "application/octet-stream", contentLength: size})
 	if err != nil {
 		return nil, err
 	}
@@ -165,4 +191,10 @@ func (c *Client) GetRevision(ctx context.Context, id string) (*Revision, error) 
 func (c *Client) GetRevisionContent(ctx context.Context, id string) ([]byte, error) {
 	_, body, err := c.do(ctx, request{method: http.MethodGet, path: "/revisions/" + esc(id) + "/content"})
 	return body, err
+}
+
+// GetRevisionContentTo streams GET /revisions/{id}/content into dst.
+func (c *Client) GetRevisionContentTo(ctx context.Context, id string, dst io.Writer) (int64, error) {
+	_, n, err := c.doStream(ctx, request{method: http.MethodGet, path: "/revisions/" + esc(id) + "/content"}, dst)
+	return n, err
 }

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"net/url"
 	"path/filepath"
 	"strconv"
@@ -95,32 +96,38 @@ func attGetCmd(rt *Runtime) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if out == "" && attBinary(a.Role, a.Mime) {
+			if out != "" {
+				written, err := rt.streamOut(out, func(w io.Writer) (int64, error) {
+					return c.GetAttachmentContentTo(ctx, id, w)
+				})
+				if err != nil {
+					return err
+				}
+				if out != "-" {
+					return rt.emit(map[string]any{"attachmentId": id, "file": out, "bytes": written},
+						fmt.Sprintf("saved %s to %s (%d bytes)", id, out, written))
+				}
+				return nil
+			}
+			if attBinary(a.Role, a.Mime) {
 				return output.Fail("save it with: trilium att get "+id+" -o <file>", "attachment %s is binary (%s) and can't be printed", id, a.Mime)
 			}
 			data, err := c.GetAttachmentContent(ctx, id)
 			if err != nil {
 				return err
 			}
-			if out == "" {
-				if rt.JSON {
-					s := string(data)
-					return output.JSONL(rt.Stdout, struct {
-						etapi.Attachment
-						Content string `json:"content"`
-					}{*a, s})
-				}
-				_, err := rt.Stdout.Write(data)
-				return err
+			if content.IsBinary("", a.Mime, data) {
+				return output.Fail("save it with: trilium att get "+id+" -o <file>", "attachment %s contains binary data (%s) and can't be printed", id, a.Mime)
 			}
-			if err := rt.writeOut(out, data); err != nil {
-				return err
+			if rt.JSON {
+				s := string(data)
+				return output.JSONL(rt.Stdout, struct {
+					etapi.Attachment
+					Content string `json:"content"`
+				}{*a, s})
 			}
-			if out != "-" {
-				return rt.emit(map[string]any{"attachmentId": id, "file": out, "bytes": len(data)},
-					fmt.Sprintf("saved %s to %s (%d bytes)", id, out, len(data)))
-			}
-			return nil
+			_, err = rt.Stdout.Write(data)
+			return err
 		},
 	}
 	cmd.Flags().StringVarP(&out, "output", "o", "", "save the content to FILE (- for stdout)")

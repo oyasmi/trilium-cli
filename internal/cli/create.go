@@ -63,11 +63,14 @@ If TRILIUM_AGENT is set, the note gets #agent=<name>.`,
 					return output.Usage("", "-a %s: a new note has no attributes to remove", op)
 				}
 			}
-			if rt.Getenv("TRILIUM_AGENT") != "" {
-				ops = append(ops, attrspec.Op{Kind: attrspec.Add, Type: attrspec.Label, Name: "agent", Value: strings.TrimSpace(rt.Getenv("TRILIUM_AGENT")), HasValue: true})
+			if agent := strings.TrimSpace(rt.Getenv("TRILIUM_AGENT")); agent != "" {
+				ops = append(ops, attrspec.Op{Kind: attrspec.Add, Type: attrspec.Label, Name: "agent", Value: agent, HasValue: true})
 			}
 			if err := validateRelationTargets(ops); err != nil {
 				return err
+			}
+			if id == "root" {
+				return output.Usage("", `refusing to use reserved ID "root"`)
 			}
 			if id != "" && !ref.ValidID(id) {
 				return output.Usage("", "--id must be 4-32 letters, digits or _")
@@ -134,7 +137,11 @@ If TRILIUM_AGENT is set, the note gets #agent=<name>.`,
 			created, err := createAttrs(ctx, c, n.NoteID, ops, values)
 			n.Attributes = append(n.Attributes, created...)
 			if err != nil {
-				return output.Fail("", "created %s, but adding attributes failed: %v", n.NoteID, err)
+				hint := "finish adding attributes with: trilium attr " + n.NoteID
+				if len(created) > 0 {
+					return output.Fail(hint, "created %s (%d of %d attributes added), but adding the rest failed: %v", n.NoteID, len(created), len(ops), err)
+				}
+				return output.Fail(hint, "created %s, but adding attributes failed: %v", n.NoteID, err)
 			}
 			return rt.emit(n, "created "+n.NoteID+" "+n.Type+" "+output.Q(n.Title)+" in "+p.String())
 		},

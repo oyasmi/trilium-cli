@@ -45,8 +45,19 @@ func (c *Client) GetAttachmentContent(ctx context.Context, id string) ([]byte, e
 	return body, err
 }
 
+// GetAttachmentContentTo streams GET /attachments/{id}/content into dst.
+func (c *Client) GetAttachmentContentTo(ctx context.Context, id string, dst io.Writer) (int64, error) {
+	_, n, err := c.doStream(ctx, request{method: http.MethodGet, path: "/attachments/" + esc(id) + "/content"}, dst)
+	return n, err
+}
+
 // PutAttachmentContent calls PUT /attachments/{id}/content.
 func (c *Client) PutAttachmentContent(ctx context.Context, id string, body io.Reader, binary bool) error {
-	_, _, err := c.do(ctx, request{method: http.MethodPut, path: "/attachments/" + esc(id) + "/content", body: body, contentType: contentType(binary)})
+	return c.PutAttachmentContentSized(ctx, id, body, 0, binary)
+}
+
+// PutAttachmentContentSized calls PUT /attachments/{id}/content with an optional Content-Length.
+func (c *Client) PutAttachmentContentSized(ctx context.Context, id string, body io.Reader, size int64, binary bool) error {
+	_, _, err := c.do(ctx, request{method: http.MethodPut, path: "/attachments/" + esc(id) + "/content", body: body, contentType: contentType(binary), contentLength: size})
 	return err
 }

@@ -409,3 +409,99 @@ func TestNetworkErrorMaybeApplied(t *testing.T) {
 		t.Errorf("connection refused: got %v, want not MaybeApplied", err)
 	}
 }
+
+func TestMaybeAppliedTLSAndBadGzip(t *testing.T) {
+	// Self-signed TLS server: default client rejects certificate before any
+	// HTTP request bytes are written, so MaybeApplied must stay false.
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(204)
+	}))
+	defer tlsSrv.Close()
+	c := New(tlsSrv.URL+"/etapi", "tok", WithRetryDelay(time.Millisecond))
+	err := c.PutContent(t.Context(), "abcd", strings.NewReader("x"), false)
+	var ne *NetworkError
+	if !errors.As(err, &ne) || ne.MaybeApplied {
+		t.Errorf("TLS handshake failure: got %v (MaybeApplied=%v), want not MaybeApplied", err, ne != nil && ne.MaybeApplied)
+	}
+
+	// Write request receiving corrupted gzip body: request already reached server.
+	badGz := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte("not valid gzip"))
+	}))
+	defer badGz.Close()
+	c2 := New(badGz.URL+"/etapi", "tok", WithHTTPClient(&http.Client{Transport: &http.Transport{DisableCompression: true}}))
+	err = c2.PutContent(t.Context(), "abcd", strings.NewReader("x"), false)
+	ne = nil
+	if !errors.As(err, &ne) || !ne.MaybeApplied {
+		t.Errorf("bad gzip on write: got %v, want MaybeApplied", err)
+	}
+}
+
+func TestPlainErrorSummary(t *testing.T) {
+	c, _ := newServer(t, 413, "request entity too large\nsecond line")
+	err := c.DeleteNote(t.Context(), "x")
+	var e *Error
+	if !errors.As(err, &e) || e.Message != "HTTP 413 from server: request entity too large" {
+		t.Fatalf("got %v", err)
+	}
+	longBody := strings.Repeat("a", 200)
+	c2, _ := newServer(t, 502, longBody)
+	err = c2.DeleteNote(t.Context(), "x")
+	if !errors.As(err, &e) || !strings.HasPrefix(e.Message, "HTTP 502 from server: "+strings.Repeat("a", 160)+"…") {
+		t.Fatalf("long summary: got %v", err)
+	}
+}
+
+func TestStreamingMethods(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/etapi/notes/n1/export":
+			if attempts.Add(1) == 1 {
+				w.WriteHeader(503)
+				return
+			}
+			_, _ = io.WriteString(w, "PK-streamed-zip")
+		case "/etapi/notes/n1/content":
+			_, _ = io.WriteString(w, "note-stream")
+		case "/etapi/attachments/a1/content":
+			_, _ = io.WriteString(w, "att-stream")
+		case "/etapi/revisions/r1/content":
+			_, _ = io.WriteString(w, "rev-stream")
+		case "/etapi/notes/p/import":
+			if r.ContentLength != 4 {
+				w.WriteHeader(400)
+				return
+			}
+			_, _ = io.WriteString(w, `{"note":{"noteId":"imp1"}}`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	c := New(srv.URL+"/etapi", "tok", WithRetryDelay(time.Millisecond))
+
+	var buf bytes.Buffer
+	n, err := c.ExportTo(t.Context(), "n1", "html", &buf)
+	if err != nil || n != int64(len("PK-streamed-zip")) || buf.String() != "PK-streamed-zip" || attempts.Load() != 2 {
+		t.Fatalf("ExportTo: n=%d buf=%q attempts=%d err=%v", n, buf.String(), attempts.Load(), err)
+	}
+	buf.Reset()
+	if n, err := c.GetContentTo(t.Context(), "n1", &buf); err != nil || n != 11 || buf.String() != "note-stream" {
+		t.Fatalf("GetContentTo: %d %q %v", n, buf.String(), err)
+	}
+	buf.Reset()
+	if n, err := c.GetAttachmentContentTo(t.Context(), "a1", &buf); err != nil || n != 10 || buf.String() != "att-stream" {
+		t.Fatalf("GetAttachmentContentTo: %d %q %v", n, buf.String(), err)
+	}
+	buf.Reset()
+	if n, err := c.GetRevisionContentTo(t.Context(), "r1", &buf); err != nil || n != 10 || buf.String() != "rev-stream" {
+		t.Fatalf("GetRevisionContentTo: %d %q %v", n, buf.String(), err)
+	}
+	res, err := c.ImportSized(t.Context(), "p", strings.NewReader("PK01"), 4)
+	if err != nil || res.Note.NoteID != "imp1" {
+		t.Fatalf("ImportSized: %+v %v", res, err)
+	}
+}

@@ -40,6 +40,9 @@ included and marked. With -d N, show N levels as an indented tree.`,
 			if depth < 1 {
 				return output.Usage("", "-d must be 1 or more")
 			}
+			if limit < 0 {
+				return output.Usage("", "-n must be 0 or more")
+			}
 			ref := "root"
 			if len(args) == 1 {
 				ref = args[0]
@@ -96,6 +99,9 @@ func listTree(ctx context.Context, c *etapi.Client, parentID string, depth int, 
 	if err != nil {
 		return nil, err
 	}
+	if len(parent.ChildNoteIDs) == 0 {
+		return nil, nil
+	}
 	res, err := c.Search(ctx, etapi.SearchParams{
 		Search:               `note.noteId != ""`,
 		AncestorNoteID:       parentID,
@@ -113,6 +119,7 @@ func listTree(ctx context.Context, c *etapi.Client, parentID string, depth int, 
 
 	var out []treeEntry
 	level := []treeEntry{{note: parent}}
+	expanded := map[string]bool{parent.NoteID: true}
 	for d := 1; d <= depth && len(level) > 0; d++ {
 		if err := fetchMissing(ctx, c, byID, level, all); err != nil {
 			return nil, err
@@ -124,12 +131,15 @@ func listTree(ctx context.Context, c *etapi.Client, parentID string, depth int, 
 					continue
 				}
 				if n := byID[id]; n != nil {
-					next = append(next, treeEntry{note: n, depth: d})
+					out = append(out, treeEntry{note: n, depth: d})
+					if !expanded[id] {
+						expanded[id] = true
+						next = append(next, treeEntry{note: n, depth: d})
+					}
 				}
 			}
 		}
 		level = next
-		out = append(out, next...)
 	}
 	return order(out, parent, depth, all), nil
 }
@@ -137,12 +147,14 @@ func listTree(ctx context.Context, c *etapi.Client, parentID string, depth int, 
 // fetchMissing loads children of the level that the search did not return.
 func fetchMissing(ctx context.Context, c *etapi.Client, byID map[string]*etapi.Note, level []treeEntry, all bool) error {
 	var missing []string
+	seen := map[string]bool{}
 	for _, e := range level {
 		for _, id := range e.note.ChildNoteIDs {
 			if !all && output.IsSystemID(id) && !output.IsSystemID(e.note.NoteID) {
 				continue
 			}
-			if byID[id] == nil {
+			if byID[id] == nil && !seen[id] {
+				seen[id] = true
 				missing = append(missing, id)
 			}
 		}

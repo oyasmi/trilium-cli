@@ -3,7 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
-	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -32,7 +32,7 @@ Values with spaces can be quoted: '#title="a b"'.`,
 		// mistaken for flags.
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, raw []string) error {
-			args, all, force, help, err := splitAttrArgs(raw)
+			args, all, force, jsonOut, help, err := splitAttrArgs(raw)
 			if err != nil {
 				return err
 			}
@@ -40,7 +40,7 @@ Values with spaces can be quoted: '#title="a b"'.`,
 				cmd.HelpFunc()(cmd, nil)
 				return nil
 			}
-			rt.JSON = rt.JSON || slices.Contains(raw, "--json")
+			rt.JSON = rt.JSON || jsonOut
 			if len(args) == 0 {
 				return argCountError(cmd, "missing arguments")
 			}
@@ -78,26 +78,57 @@ Values with spaces can be quoted: '#title="a b"'.`,
 
 // splitAttrArgs separates attr's flags from its arguments. Anything starting
 // with "-#" or "-~" is an op; "--" ends the flags.
-func splitAttrArgs(raw []string) (args []string, all, force, help bool, err error) {
+func splitAttrArgs(raw []string) (args []string, all, force, jsonOut, help bool, err error) {
 	for i, a := range raw {
-		switch a {
-		case "--all":
-			all = true
-		case "--force":
-			force = true
-		case "--json":
-		case "-h", "--help":
-			help = true
-		case "--":
-			return append(args, raw[i+1:]...), all, force, help, nil
-		default:
-			if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "-#") && !strings.HasPrefix(a, "-~") {
-				return nil, false, false, false, output.Usage("see: trilium help attr", "unknown flag: %s", a)
-			}
-			args = append(args, a)
+		if a == "--" {
+			return append(args, raw[i+1:]...), all, force, jsonOut, help, nil
 		}
+		if a == "-h" || a == "--help" {
+			help = true
+			continue
+		}
+		if ok, val, perr := parseBoolFlag(a, "--all"); ok {
+			if perr != nil {
+				return nil, false, false, false, false, perr
+			}
+			all = val
+			continue
+		}
+		if ok, val, perr := parseBoolFlag(a, "--force"); ok {
+			if perr != nil {
+				return nil, false, false, false, false, perr
+			}
+			force = val
+			continue
+		}
+		if ok, val, perr := parseBoolFlag(a, "--json"); ok {
+			if perr != nil {
+				return nil, false, false, false, false, perr
+			}
+			jsonOut = val
+			continue
+		}
+		if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "-#") && !strings.HasPrefix(a, "-~") {
+			return nil, false, false, false, false, output.Usage("see: trilium help attr", "unknown flag: %s", a)
+		}
+		args = append(args, a)
 	}
-	return args, all, force, help, nil
+	return args, all, force, jsonOut, help, nil
+}
+
+func parseBoolFlag(arg, name string) (matched, val bool, err error) {
+	if arg == name {
+		return true, true, nil
+	}
+	rest, ok := strings.CutPrefix(arg, name+"=")
+	if !ok {
+		return false, false, nil
+	}
+	v, err := strconv.ParseBool(rest)
+	if err != nil {
+		return true, false, output.Usage("see: trilium help attr", "invalid boolean value %q for %s", rest, name)
+	}
+	return true, v, nil
 }
 
 func (rt *Runtime) listAttrs(n *etapi.Note, all bool) error {
@@ -193,24 +224,36 @@ func (rt *Runtime) applyAttrOp(ctx context.Context, c *etapi.Client, t target, o
 		}
 		var names []string
 		var removed []etapi.Attribute
+		var deletedIdx []int
 		for _, i := range idx {
 			if err := c.DeleteAttribute(ctx, (*owned)[i].AttributeID); err != nil {
+				if len(removed) > 0 {
+					*owned = deleteIndexes(*owned, deletedIdx)
+					_ = rt.emitRemoved(t, removed, names)
+					return partialError(err, len(removed))
+				}
 				return err
 			}
 			names = append(names, output.Attr((*owned)[i]))
 			removed = append(removed, (*owned)[i])
+			deletedIdx = append(deletedIdx, i)
 		}
-		*owned = deleteIndexes(*owned, idx)
-		if rt.JSON {
-			for _, a := range removed {
-				if err := output.JSONL(rt.Stdout, removedAttr{a, true}); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-		rt.println("removed " + strings.Join(names, " ") + " from " + t.String())
+		*owned = deleteIndexes(*owned, deletedIdx)
+		return rt.emitRemoved(t, removed, names)
 	}
+	return nil
+}
+
+func (rt *Runtime) emitRemoved(t target, removed []etapi.Attribute, names []string) error {
+	if rt.JSON {
+		for _, a := range removed {
+			if err := output.JSONL(rt.Stdout, removedAttr{a, true}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	rt.println("removed " + strings.Join(names, " ") + " from " + t.String())
 	return nil
 }
 
@@ -261,7 +304,11 @@ func (rt *Runtime) setAttr(ctx context.Context, c *etapi.Client, t target, owned
 		}
 		if err := c.DeleteAttribute(ctx, cur.AttributeID); err != nil {
 			old := attrspec.Format(cur.Type, cur.Name, cur.Value, false)
-			return nil, output.Fail("remove the old one with: trilium attr "+t.ID+" '-"+old+"'",
+			hint := "remove the old one with: trilium attr " + t.ID + " '-" + old + "'"
+			if cur.Value == value {
+				hint = "inspect with: trilium attr " + t.ID + " (both have the same value, so '-" + old + "' would remove both)"
+			}
+			return nil, output.Fail(hint,
 				"added %s on %s, but removing the old %s failed (%v); the note now has both", output.Attr(*a), t, output.Attr(cur), err)
 		}
 		*owned = deleteIndexes(*owned, idx[:1])

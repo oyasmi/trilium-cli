@@ -30,8 +30,10 @@ type Runtime struct {
 	Commit  string
 	// HTTPOptions are extra options for the ETAPI client (tests use them).
 	HTTPOptions []etapi.Option
-	// WriteFile is used for -o.
+	// WriteFile is used for -o when WriteStream is nil (tests use it).
 	WriteFile func(name string, data []byte) error
+	// WriteStream writes streamed content to name (e.g. atomically via a temp file).
+	WriteStream func(name string, write func(io.Writer) (int64, error)) (int64, error)
 
 	JSON   bool
 	cfg    *config.Config
@@ -188,6 +190,10 @@ func setHelp(root *cobra.Command, rt *Runtime) {
 		Long:  "Show help for a command. \"trilium help search\" shows the search syntax.",
 		RunE: func(_ *cobra.Command, args []string) error {
 			if len(args) == 1 && args[0] == "search" {
+				if c, _, err := root.Find(args); err == nil && c != nil {
+					c.HelpFunc()(c, nil)
+					fmt.Fprintln(rt.Stdout)
+				}
 				fmt.Fprint(rt.Stdout, searchHelp)
 				return nil
 			}
@@ -216,6 +222,11 @@ func versionLine(rt *Runtime) string {
 	return fmt.Sprintf("trilium %s (commit %s)", rt.Version, commit)
 }
 
+// reportedError carries an exit code for errors already printed to stderr.
+type reportedError struct{ code int }
+
+func (e *reportedError) Error() string { return "" }
+
 // Execute runs the CLI and returns the process exit code.
 func Execute(ctx context.Context, rt *Runtime, args []string) int {
 	root := NewRoot(rt)
@@ -226,6 +237,10 @@ func Execute(ctx context.Context, rt *Runtime, args []string) int {
 	err := root.ExecuteContext(ctx)
 	if err == nil {
 		return output.ExitOK
+	}
+	var rep *reportedError
+	if errors.As(err, &rep) {
+		return rep.code
 	}
 	if isCobraUsage(err) {
 		err = output.Usage("run: trilium help", "%v", err)

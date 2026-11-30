@@ -61,6 +61,9 @@ several parents) needs --from to say which placement moves.`,
 			if src == dest.ID {
 				return output.Usage("to change its position use: trilium branch set "+t.ID+" "+src+" --pos N", "%s is already under %s", t.ID, src)
 			}
+			if slices.Contains(n.ParentNoteIDs, dest.ID) {
+				return output.Usage("to remove the old placement use: trilium branch rm "+t.ID+" "+src, "%s is already placed under %s", t.ID, dest.ID)
+			}
 			if err := guardPlace(dest.ID, forceFlag(cmd)); err != nil {
 				return err
 			}
