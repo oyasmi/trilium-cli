@@ -85,20 +85,18 @@ non-letters/digits replaced by `-`:
 
 ## Images and attachments
 
-1. Upload the image as an attachment of the note:
-   `trilium att add <note> -f chart.png`
-2. The output ends with an `embed:` line; put that HTML into the note:
+Embed an uploaded image attachment using the `embed:` HTML printed by
+`trilium att add <note> -f <image>`:
 
-```
-added attachment Kq9xYz1a to tA1b2C3d: "chart.png" image/png 80 bytes
-embed: <img src="api/attachments/Kq9xYz1a/image/chart.png">
+```html
+<p><img src="api/attachments/<attachmentId>/image/<file name>"></p>
 ```
 
-`trilium append <note> '<p><img src="api/attachments/Kq9xYz1a/image/chart.png"></p>'`
+Step-by-step upload and insertion recipes: [workflows.md](workflows.md#add-an-image-to-a-note).
 
 Trilium supports PNG, JPEG, GIF, BMP, WebP, AVIF and SVG images. Images added
 in the app are compressed; an attachment uploaded with the CLI keeps its
-original bytes. Other files (PDF, CSV …) are attachments too; they are listed with `trilium att ls <note>`.
+original bytes. Other files (PDF, CSV …) are attachments too (`trilium att ls <note>`).
 
 ## Links to other notes
 
@@ -112,8 +110,8 @@ connection that must be queryable, also set a relation:
 
 ## When not to write HTML
 
-- **Plain text, logs, scripts, data**: create a code note instead, e.g.
-  `trilium create notes.md -f notes.md` (a `.md` file becomes a Markdown note:
-  a code note with a Markdown mime, shown as source plus preview) or `trilium create "Log" -t code -f out.txt`.
-- **You have Markdown and want rich text**: `trilium import <parent> doc.md`.
-  Trilium's own importer converts it to HTML like the above.
+- **Plain text, logs, scripts, or Markdown kept as source**: use a code note
+  (`trilium create -f notes.md` or `trilium create "Log" -t code -f out.txt`);
+  see [trilium-way.md](trilium-way.md#choosing-a-note-type).
+- **Markdown to convert into rich text**: use `trilium import <parent> doc.md`
+  ([workflows.md](workflows.md#export-import-and-markdown)).

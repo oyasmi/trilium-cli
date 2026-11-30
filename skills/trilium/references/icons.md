@@ -38,8 +38,8 @@ Not every icon exists in every style; when in doubt use `bx bx-`.
 
 ## Known-good names (`bx bx-…`)
 
-Confirmed to render in Trilium: `archive-in`, `collection`. The rest are
-standard Boxicons v2 names, not yet checked in Trilium's tree.
+All 64 names below are verified against Boxicons 2.1.4 (the version bundled in
+Trilium).
 
 | Use for | Names |
 |---|---|

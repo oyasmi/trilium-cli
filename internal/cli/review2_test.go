@@ -25,6 +25,17 @@ func TestHelpSearchShowsFlagsAndSyntax(t *testing.T) {
 	}
 }
 
+func TestSearchHelpMatchesSkillReference(t *testing.T) {
+	skillPath := filepath.Join("..", "..", "skills", "trilium", "references", "search.md")
+	got, err := os.ReadFile(skillPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", skillPath, err)
+	}
+	if string(got) != searchHelp {
+		t.Errorf("%s has drifted from internal/cli/help/search.md; keep both in sync", skillPath)
+	}
+}
+
 func TestBackupExampleValid(t *testing.T) {
 	s := newSession(t)
 	seed(s)

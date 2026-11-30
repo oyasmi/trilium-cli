@@ -52,12 +52,12 @@ automatic table of contents. The other types are for specific jobs.
 | Content | Type | Create with |
 |---|---|---|
 | Knowledge, minutes, journal entries, anything a person reads and edits in the app | **text** (HTML) | `trilium create "T" -f body.html` |
-| Markdown the user wants kept as source (README drafts, docs shared with other tools) | **Markdown** | `trilium create doc.md -f doc.md` |
-| Scripts, logs, JSON, config, plain text | **code** | `trilium create x.py -f x.py` / `-t code --mime …` |
+| Markdown the user wants kept as source (README drafts, docs shared with other tools) | **Markdown** | `trilium create -f doc.md` |
+| Scripts, logs, JSON, config, plain text | **code** | `trilium create -f x.py` / `-t code --mime …` |
 | A diagram described in text (flowchart, sequence, state, class) | **mermaid** | `trilium create "Flow" -t mermaid -f flow.mmd` |
 | A folder-like container, task table, board | **book** (collection) | `trilium create "Tasks" -t book` |
 | A live list from a query | **search** | `trilium create "Open" -t search '#status=todo' -p <where>` |
-| Uploaded files and images | **file**, **image** | `trilium create x.pdf -f x.pdf` |
+| Uploaded files and images | **file**, **image** | `trilium create -f x.pdf` |
 
 Notes on the types:
 
@@ -67,11 +67,12 @@ Notes on the types:
   read-only in the app (threshold set in Options; `#autoReadOnlyDisabled` exempts
   a note, `#readOnly` locks one). Use simple tables for small comparisons; for
   many items with several fields, use child notes in a collection instead.
-- **Markdown** is a *code note with a Markdown mime* (`text/markdown`,
-  `text/x-markdown`, `text/x-gfm`), shown as source plus live preview, kept byte
-  for byte (*observed*: `-t code --mime text/markdown` works). It lacks the
-  editor's reference links and image handling. `trilium import <parent> doc.md`
-  does the other thing: it **converts** Markdown into a text note.
+- **Markdown** is a *code note with a Markdown mime* (the CLI infers
+  `text/x-markdown` for `.md` files, which is enabled in Trilium's default
+  code-note list; pass `-t code --mime text/x-markdown` for inline/stdin input).
+  It renders as source plus live preview and is kept byte for byte, but lacks
+  the rich editor's reference links and image handling. To convert Markdown into
+  a rich text note instead, use `trilium import` ([workflows.md](workflows.md#export-import-and-markdown)).
 - **Code** notes get syntax highlighting from their mime; `#tabWidth`,
   `#indentWithTabs`, `#wrapLines` tune them.
 - **Mermaid** notes hold plain Mermaid source (*observed*: mime `text/vnd.mermaid`)
@@ -142,12 +143,17 @@ meaning in titles ("[DONE] …") or in body text.
 ## Templates, collections and saved searches
 
 - **Template**: a note labelled `#template`. Notes get its attributes through a
-  `~template` relation; its content is copied only into an empty note, and its
-  children are copied too. `~child:template` on a parent applies a template to
-  new children; `#titleTemplate` sets default titles. Use a template when many
-  notes share a shape (people, books, projects). Whether ETAPI-created notes
-  receive the copied content and children was **not** verified; check with
-  `trilium get`/`ls` after creating from a template.
+  `~template` relation; `~child:template` on a parent applies a template to new
+  children; `#titleTemplate` sets default titles. Use a template when many notes
+  share a shape (people, books, projects). Through ETAPI, adding `~template`
+  (via `-a '~template=<id>'`, `attr`, or a parent's `~child:template`) runs
+  Trilium's template handler: for an empty string-content note it copies the
+  template's content and adopts its type/mime, and when the note has no children
+  yet it duplicates the template's child subtree. Caveats: binary template
+  content and non-image template attachments are not copied through ETAPI, and a
+  parent's `~child:template` of a different note type is skipped if `create`
+  sends a different type (such as default `text`). Check with `trilium get`/`ls`
+  after creating from a complex template.
 - **Collection** (`-t book`): shows its children as a grid, list, calendar,
   table or kanban board; table columns are the children's promoted attributes,
   boards group by a label (e.g. `#status`). View settings are stored by the

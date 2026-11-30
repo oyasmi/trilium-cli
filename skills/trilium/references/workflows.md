@@ -38,7 +38,9 @@ trilium branch set <note> <parent> --pos 5   # reorder among siblings
 trilium ls <project> -d 2              # check the result
 ```
 
-- A cloned note has several parents; `mv` then needs `--from <parent>`.
+- A cloned note has several parents; `mv` then needs `--from <parent>`, and
+  refuses if the note is already placed under `<new-parent>` (use `branch rm`
+  to drop the old placement instead).
 - `branch rm <note> <parent>` removes one placement; `rm` deletes the note
   everywhere, with its subtree.
 - `book` notes are folders: they show their children instead of content.
@@ -53,7 +55,8 @@ trilium append <note> '<p><img src="api/attachments/Kq9xYz1a/image/chart.png"></
 ```
 
 To place it in the middle of the note, use `edit` with an `--old` anchor and a
-`--new` that contains the anchor plus the `<img>`.
+`--new` that contains the anchor plus the `<img>`. Supported formats and HTML
+details: [html.md](html.md#images-and-attachments).
 
 ## Tag a batch of notes
 
@@ -120,8 +123,8 @@ trilium import <parent> report.md                # Markdown → rich text note
 ```
 
 `import x.md` is the way to turn Markdown into Trilium rich text; Trilium's
-importer does the conversion. To keep Markdown as Markdown, create a code note:
-`trilium create report.md -f report.md -p <parent>`.
+importer does the conversion. To keep Markdown as source, create a code note:
+`trilium create -f report.md -p <parent>`.
 
 ## Recover a deleted note
 

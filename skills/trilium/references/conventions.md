@@ -10,7 +10,7 @@ behavior that is easy to get wrong.
 - Reading: search, ls, get
 - Writing: create, append, edit, put, rm
 - Organizing: attr, mv, branch, att, rev
-- Other: history, export, import, undelete, info
+- Other: history, export, import, undelete, backup, info
 
 ## Conventions
 
@@ -18,8 +18,9 @@ behavior that is easy to get wrong.
 `@inbox`, `@today`, `@yesterday`, `@tomorrow`, `@2026-10-25` (day), `@2026-W43`
 (week, needs `#enableWeekNote` on the calendar root), `@2026-10` (month),
 `@2026` (year). Calendar shortcuts **create the note if it doesn't exist**
-(and a "Calendar" root note on first use). `@inbox` is the note labelled
-`#inbox`, else today's day note, else root. Dates use the local time zone.
+(and a "Calendar" root note on first use). `@inbox` resolves to the note
+labelled `#inbox`, falling back to today's day note (with a stderr warning
+showing the resolved note ID and title). Dates use the local time zone.
 
 **Content input** (create, append, put, att add, att put) — exactly one of:
 a positional argument (short text), `-f FILE` (long text, all binary data),
@@ -55,7 +56,7 @@ operation (e.g. `edit` found no match) · 2 usage or configuration error ·
 |---|---|---|
 | `rm`, `mv` (the moved note), `branch rm` | always | — |
 | `put`, `append`, `edit`, `update`, `attr` | — | note is `_…` |
-| `create` | — | `-p` or `--id` is `_…` |
+| `create` | `--id root` | `-p` or `--id` is `_…` |
 | `mv` | — | new parent is `_…` |
 | `branch add`, `branch set` | cloning `root` | note or parent is `_…` |
 | `att add/put/update/rm` | — | owner note is `_…` |
@@ -68,9 +69,11 @@ Reading is never restricted.
 **search / ls** rows: `<id>\t<type>\t<title>[\t+<children>][\t(archived)]`; with
 `-l`: `<id>\t<type>\t<mime>\t<modified>\t<title>[\t+N][\t(archived)]`. `ls`
 indents deeper levels by two spaces and stops at 100 lines (`-n 0`: all);
-`search` stops at 20. A cut-off prints `20 shown; more available (use -n)` on
-stderr. Notes with IDs starting `_` are hidden (`ls --all` shows them). `search`
-leaves out the `--in` note itself.
+`search` stops at 20. When cut off, stderr prints `<shown> shown; <remaining>
+more (use -n)` for `ls`, and `<shown> shown; more available (use -n)` for
+`search` (which can be `0 shown` if hiding system notes emptied the page). Notes
+with IDs starting `_` are hidden (`ls --all` shows them). `search` leaves out
+the `--in` note itself.
 
 **get** prints a header, then the raw content (HTML for text notes):
 ```
@@ -105,11 +108,12 @@ updated tA1b2C3d content: 2431 → 2467 bytes
 deleted tA1b2C3d "Title" (+3 children; undo: trilium undelete tA1b2C3d)
 ```
 
-- **create**: with `-f`, type, mime and title come from the file (`.html` →
-  text, `.md`/`.py`/… → code, `.mmd` → mermaid, images → image, else file);
-  explicit flags win. `-t search` stores the content as `#searchString`.
-  `--id` is refused when that ID exists, so a retry never overwrites.
-  `TRILIUM_AGENT=<name>` adds `#agent=<name>`.
+- **create**: with `-f FILE`, `<title>` may be omitted (defaults to the file
+  name), and type/mime are inferred (`.html` → text, `.md`/`.py`/… → code,
+  `.mmd` → mermaid, images → image, else file); explicit flags win. `-t search`
+  stores the content as `#searchString`. `--id` is refused when that ID exists
+  (or is `root`), so a retry never overwrites. `TRILIUM_AGENT=<name>` adds
+  `#agent=<name>`.
 - **append**: text (HTML) notes are joined byte for byte, other notes get a
   `\n` between old and new when needed. It detects most concurrent changes and
   redoes the append; a lost update is still possible (one writer per note).
@@ -142,13 +146,17 @@ Ops, quoted for the shell:
 
 Values with spaces: `'#title="a b"'` (escapes `\"` `\\` `\n` `\t` `\r`). Names use
 letters, digits, `_`, `:`. All ops are parsed, and relation targets checked,
-before any change; ops then run in order, so a later failure leaves earlier
-ones applied (the error says how many). Output per op: `set #status=done on
-<id>`, `added …`, `removed …`.
+before any change; ops then run in order, so a later failure (including mid-way
+through a multi-match `-#name`) leaves earlier ones applied (the error says how
+many). Changing a relation or inheritability creates the replacement before
+deleting the old one; if deleting fails while both have the same value, inspect
+with `attr <note>` rather than running `-#name=value` (which would remove both).
+Output per op: `set #status=done on <id>`, `added …`, `removed …`.
 
 **mv** `<note> <new-parent>`: `--from <old-parent>` is required for cloned
-notes. Adds the new placement first, then removes the old one; refuses to move
-a note into itself or its subtree.
+notes. Adds the new placement first, then removes the old one; refuses cycles
+and refuses when `<note>` is already placed under `<new-parent>` (use `branch rm
+<note> <old-parent>` to drop the old placement).
 
 **branch** (`ls`, `add`, `set`, `rm`): a branch is one placement of a note;
 address it as `<note> <parent>` or by branch ID (usually `<parentId>_<noteId>`).
@@ -161,7 +169,9 @@ images, `embed: <img src="api/attachments/Kq9xYz1a/image/chart.png">`. `att get`
 prints text; binary needs `-o`. Text given as an argument needs `--title`. `ls`/`rev ls` sizes are Trilium's
 `contentLength`: characters for text, bytes for binary.
 
-**rev** (`ls`, `get`, `add`): revisions, newest first.
+**rev** (`ls`, `get`, `add`): revisions, newest first. `rev get <revisionId>`
+supports `--text` and `-o FILE`, and handles protected or binary revisions the
+same way as `get`.
 
 ## Other
 
@@ -169,6 +179,8 @@ prints text; binary needs `-o`. Text given as an argument needs `--title`. `ls`/
 `export <note> [-o FILE] [--format html|markdown]` writes a zip of the subtree.
 `import <parent> <file.zip|file.md>`: a `.md` becomes a rich text note, converted
 by Trilium. `undelete <noteId>` restores a note and the subtree deleted with it.
+`backup [name]` creates `backup-<name>.db` on the server (default `now`; name
+uses letters, digits and `_`, max 32 chars).
 
 `info` checks the configuration:
 ```
